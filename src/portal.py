@@ -99,16 +99,17 @@ BASE = """<!doctype html>
   </nav></header>
 <main>
 {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
-{{ body }}
+{{ body|safe }}
 </main></body></html>"""
 
 
 def _page(title: str, body: str, flash: str = "") -> str:
-    # NOTE: render_template_string does not autoescape — `body` is trusted
-    # HTML we built ourselves (every dynamic value passed through _esc),
-    # while `flash` may contain echoed form data and must be escaped here.
+    # render_template_string AUTOESCAPES its variables.  `body` is trusted
+    # HTML we built ourselves (every dynamic value passed through _esc), so
+    # the template marks it |safe; `flash` may echo attacker-influenced text
+    # (form values, responder output) and stays autoescaped by Jinja.
     return render_template_string(BASE, title=title, body=body,
-                                  flash=_esc(flash))
+                                  flash=flash)
 
 
 def _esc(value) -> str:
@@ -197,7 +198,6 @@ def create_app(cfg, state, defs, responder, agent=None) -> Flask:
     def _internal_error(e):
         return _page("Error", "<p>Something went wrong on our side.</p>"), 500
 
-    @app.route("/login", methods=["GET", "POST"])
     @app.route("/login", methods=["GET", "POST"])
     def login():
         error = ""
@@ -355,7 +355,7 @@ def create_app(cfg, state, defs, responder, agent=None) -> Flask:
 
         # --- actions / blocked ---
         a_rows = "".join(
-            f"<tr><td>{_esc(a.get('ts','')[:19])}</td><td>{_esc(a['action'])}</td>"
+            f"<tr><td>{_esc(str(a.get('ts') or '')[:19])}</td><td>{_esc(a['action'])}</td>"
             f"<td>{_esc(a.get('result'))}</td>"
             f"<td>{'dry-run' if a.get('dry_run') else '<b>applied</b>'}</td>"
             f"<td class=muted>{_esc(a.get('detail',''))[:100]}</td></tr>"
@@ -573,7 +573,8 @@ def create_app(cfg, state, defs, responder, agent=None) -> Flask:
     @require_auth
     def self_test():
         import subprocess as _sp
-        r = _sp.run(["/usr/bin/python3", "-m", "pytest", "tests/", "-q", "--tb=no"],
+        import sys
+        r = _sp.run([sys.executable, "-m", "pytest", "tests/", "-q", "--tb=no"],
                     capture_output=True, text=True, timeout=300,
                     cwd=str(Path(__file__).resolve().parents[1]))
         summary = r.stdout.strip().splitlines()[-1] if r.stdout else "no output"

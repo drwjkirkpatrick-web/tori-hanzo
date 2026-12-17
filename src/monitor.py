@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 import subprocess
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from pathlib import Path
 
 CMD_TIMEOUT = 25  # seconds; a hung journalctl must not stall the agent
@@ -354,12 +354,12 @@ def udp_listener_fingerprint(stdout: str) -> frozenset:
     listeners. Diff this across days to catch a listener that appeared or vanished.
     Parse-only, no state."""
     out = set()
-    for line in stdout.splitlines()():
+    for line in stdout.splitlines():
         line = line.strip()
         if not line or line.startswith(("#", "Netid")):
             continue
-        # keep the address:port column: netstat/ss format
+        # ss columns: netid state recv-q send-q LOCAL-ADDR:PORT peer [process]
         cols = line.split()
-        if len(cols) >= 4:
-            out.add(cols[3])  # local address:port
+        if len(cols) >= 5:
+            out.add(cols[4])  # local address:port
     return frozenset(out)

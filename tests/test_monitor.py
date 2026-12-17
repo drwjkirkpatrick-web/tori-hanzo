@@ -127,3 +127,13 @@ def test_collectors_never_raise_on_command_failure():
     assert monitor.collect_ssh(24, "salt", dead)["error"]
     assert monitor.collect_sudo(24, dead)["error"]
     assert monitor.collect_kernel(24, run=dead)["error"]
+
+
+def test_udp_listener_fingerprint_parses_local_addr_port():
+    fp = monitor.udp_listener_fingerprint(SS_LISTEN)
+    assert isinstance(fp, frozenset)
+    # col 4 is LOCAL addr:port (not the send-q counter); proto-agnostic
+    assert "127.0.0.53%lo:53" in fp
+    assert "127.0.0.1:8642" in fp
+    assert "0.0.0.0:*" not in fp          # that's the PEER column
+    assert monitor.udp_listener_fingerprint("") == frozenset()

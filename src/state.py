@@ -24,7 +24,7 @@ import json
 import os
 import secrets
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 EVENT_LOG_MAX_BYTES = 5 * 1024 * 1024  # rotate events.jsonl beyond ~5 MB
@@ -111,10 +111,7 @@ class StateStore:
     def record_login_failure(self):
         """One failed login; returns lockout-until ISO string when MAX fails hit."""
         lock_file = self.dir / "login_fails.json"
-        try:
-            data = read_json(lock_file)
-        except Exception:
-            data = {"fails": 0}
+        data = read_json(lock_file, {})
         n = data.get("fails", 0) + 1
         until = None
         if n >= 5:
@@ -124,10 +121,7 @@ class StateStore:
         return until
 
     def get_login_lockout_until(self):
-        try:
-            data = read_json(self.dir / "login_fails.json")
-        except Exception:
-            return None
+        data = read_json(self.dir / "login_fails.json", {})
         until = data.get("until")
         if not until:
             return None

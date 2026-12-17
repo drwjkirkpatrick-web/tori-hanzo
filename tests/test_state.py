@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+from datetime import datetime, timezone
 
 from state import StateStore, atomic_write_json, read_json
 
@@ -52,3 +53,18 @@ def test_actions_audit_trail(state):
     actions = state.read_actions()
     assert actions[0]["action"] == "kill_process"
     assert "ts" in actions[0]
+
+
+def test_login_lockout_accumulates_and_clears(state):
+    # Counter accumulates across calls; at 5 failures the lockout engages...
+    for _ in range(4):
+        assert state.record_login_failure() is None
+        assert state.get_login_lockout_until() is None
+    until = state.record_login_failure()
+    assert until is not None
+    locked = state.get_login_lockout_until()
+    assert locked is not None
+    assert locked > datetime.now(timezone.utc)
+    # ...and a successful login (reset) clears it.
+    state.login_reset_fails()
+    assert state.get_login_lockout_until() is None

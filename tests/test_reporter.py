@@ -64,3 +64,10 @@ def test_write_report_creates_latest_and_archive(cfg, state, defs):
     assert (reports / "latest.txt").read_text() == text
     assert (reports / "latest.json").exists()
     assert list(reports.glob("report_*.txt"))
+
+
+def test_report_carries_integrity_stamp(cfg, state, defs):
+    _seed(state)
+    text, meta = generate_daily_report(cfg, state, defs)
+    assert meta["hmac"]
+    assert f"Report integrity stamp: {meta['hmac']}" in text

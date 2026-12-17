@@ -142,8 +142,15 @@ class DefinitionStore:
             if not row or all(v in (None, "") for v in row.values()):
                 skipped += 1
                 continue
-            rows.append({(k or "").strip(): (v or "").strip()
-                         for k, v in row.items()})
+            clean = {}
+            for k, v in row.items():
+                if k is None:
+                    # Extra cells past the header: DictReader parks them in a
+                    # list under a None restkey.  Ignore them — a stray comma
+                    # in a hand-edited CSV must not crash the security agent.
+                    continue
+                clean[k.strip()] = ("" if v is None else v).strip()
+            rows.append(clean)
         return rows, skipped
 
     def reload(self) -> None:

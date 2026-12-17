@@ -49,6 +49,8 @@ def test_dashboard_after_login(client):
     assert b"Intruder watch" in resp.data
     assert b"Findings" in resp.data
     assert b"Listeners" in resp.data
+    # body HTML must render as markup, not be autoescaped into text
+    assert b"<h2>Intruder watch</h2>" in resp.data
 
 
 def test_api_status_json(client):

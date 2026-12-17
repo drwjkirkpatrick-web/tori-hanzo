@@ -113,7 +113,7 @@ src/
   agent.py             the boring, trustworthy daemon loop
 data/                  the CSV knowledge base (committed)
 state/                 runtime only (gitignored)
-tests/                 69 tests, fully offline — no root, no network
+tests/                 73 tests, fully offline — no root, no network
 ```
 
 Design vows: collectors never modify the system; the detector is a pure
@@ -124,7 +124,7 @@ function; the agent loop owns every side effect; every write is atomic
 ## Testing
 
 ```bash
-python3 -m pytest tests/ -q     # 69 passed
+python3 -m pytest tests/ -q     # 73 passed
 ```
 
 The suite fakes the command runner, so detection logic is tested end-to-end

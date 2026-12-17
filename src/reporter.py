@@ -104,9 +104,11 @@ def generate_daily_report(cfg, state: StateStore, defs,
     # --- findings -----------------------------------------------------
     lines.append(f"Findings (open)")
     if open_findings:
+        rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
         sev_text = ", ".join(f"{n} {s}" for s, n in
                              sorted(counts.items(),
-                                    key=lambda kv: -len(kv[0])))
+                                    key=lambda kv: (rank.get(kv[0], 5),
+                                                    kv[0])))
         lines.append(f"- {len(open_findings)} open ({sev_text})")
         order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
         for f in sorted(open_findings,
@@ -141,6 +143,12 @@ def generate_daily_report(cfg, state: StateStore, defs,
     for n in notes or ["All quiet."]:
         lines.append(f"- {n}")
 
+    # Integrity stamp: proves the report text has not been quietly edited
+    # between generation and reading (keyed by the install salt).
+    stamp = _report_hmac(lines, state)
+    lines.append("")
+    lines.append(f"Report integrity stamp: {stamp}")
+
     text = "\n".join(lines) + "\n"
 
     meta = {
@@ -152,6 +160,7 @@ def generate_daily_report(cfg, state: StateStore, defs,
         "new_listeners": len(new_listeners),
         "definitions": dsum,
         "active_response": cfg.active_response,
+        "hmac": stamp,
     }
     return text, meta
 

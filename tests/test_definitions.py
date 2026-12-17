@@ -72,6 +72,17 @@ def test_add_udp_ignore_appends_and_reloads(defs, data_dir):
     assert rows[-1][2] == "not formula" or not rows[-1][2].startswith("=")
 
 
+def test_extra_cells_beyond_header_never_crash(data_dir):
+    # A stray comma leaves extra cells past the header; loading must ignore
+    # them (DictReader parks them in a list under a None restkey).
+    (data_dir / "port_definitions.csv").write_text(
+        "proto,port,process,disposition,notes\n"
+        "tcp,22,sshd,allow,valid row,stray cell\n")
+    store = DefinitionStore(data_dir)
+    assert store.ports[0].port == 22
+    assert store.ports[0].notes == "valid row"
+
+
 def test_update_from_csv_validates_header(defs):
     ok, _ = defs.update_from_csv("ports",
                                  "proto,port,process,disposition,notes\n"

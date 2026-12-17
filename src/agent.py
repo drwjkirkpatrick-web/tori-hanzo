@@ -16,6 +16,7 @@ security loop is a trustworthy security loop.
 from __future__ import annotations
 
 import hashlib
+import signal
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -86,15 +87,21 @@ class Agent:
             obs, {"listeners": listener_baseline}, defs, cfg,
             integrity=integrity, self_changed=self_changed,
             salt=state.get_salt())
-        # UDP baseline drift: any sockets present now that were not in the baseline
-        # at last cycle (and not flagged as new_listener) is worth an alert.
-        udp_prev = listener_baseline.get("udp_listeners", frozenset())
-        udp_now = frozenset(new_lb.get("udp_listeners", ()))
-        if udp_prev != udp_now and udp_prev:
-            drifts = {"added": sorted(udp_now - udp_prev),
-                      "removed": sorted(udp_prev - udp_now)}
-            state.append_event("udp_baseline_drift", drifts)
         atomic_write_json(lb_path, new_lb)
+
+        # UDP baseline drift: a UDP listener that appears or vanishes
+        # between cycles is worth an event.  Kept in a sidecar file — the
+        # listening baseline above must stay a pure socket-key map for the
+        # detector's removed-listener diff.
+        udp_now = {f"{s['addr']}:{s['port']}" for s in new_lb.values()
+                   if isinstance(s, dict) and s.get("proto") == "udp"}
+        udp_path = Path(cfg.state_dir) / "udp_baseline.json"
+        udp_prev = set(read_json(udp_path, []) or [])
+        if udp_prev and udp_now != udp_prev:
+            state.append_event("udp_baseline_drift", {
+                "added": sorted(udp_now - udp_prev),
+                "removed": sorted(udp_prev - udp_now)})
+        atomic_write_json(udp_path, sorted(udp_now))
 
         # dedupe against existing open findings
         existing = state.load_findings()
@@ -208,4 +215,3 @@ def source_fingerprint(base_dir: Path) -> str:
         except OSError:
             pass
     return h.hexdigest()[:12]
-import signal
