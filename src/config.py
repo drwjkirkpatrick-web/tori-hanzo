@@ -82,6 +82,20 @@ class Config:
     max_findings: int = 500
     finding_dedupe_hours: int = 24
 
+    # --- Ghidra reverse-engineering plugin (optional) ---
+    # The integration is inert until Ghidra + JDK are installed; status is
+    # reported on the portal's Triage page.
+    ghidra_enabled: bool = True
+    ghidra_home: str = ""              # unpacked release, or GHIDRA_INSTALL_DIR
+    ghidra_auto_triage: bool = False    # analyze rogue_process binaries each cycle
+    ghidra_max_size_mb: int = 64        # refuse huge files (RAM-bound Jetson)
+    ghidra_analysis_timeout_sec: int = 240
+    ghidra_run_timeout_sec: int = 600
+    ghidra_max_functions: int = 400
+    ghidra_max_imports: int = 300
+    ghidra_max_strings: int = 500
+    ghidra_max_decompiled: int = 3
+
     def ensure_dirs(self) -> None:
         """Create runtime directories (idempotent)."""
         for d in (self.state_dir, self.reports_dir):

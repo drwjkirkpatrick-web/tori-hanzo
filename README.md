@@ -3,7 +3,7 @@
 **A local security agent that stands guard over your Hermes host.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-73%20passed-brightgreen.svg)](#testing)
+[![Tests](https://img.shields.io/badge/tests-84%20passed-brightgreen.svg)](#testing)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org)
 [![Platform](https://img.shields.io/badge/platform-Linux-lightgrey.svg)](https://www.kernel.org)
 [![Portal](https://img.shields.io/badge/portal-127.0.0.1%20only-blue.svg)](#privacy-contract)
@@ -32,6 +32,7 @@ busy Linux box with the calm confidence of a whole security team.**
 | **Fixes from CSV** | `fixes.csv` maps every finding type to `alert` / `kill_process` / `block_ip`, auto or manual |
 | **Stop rogue activities** | A responder with thick safety rails: dry-run by default, protected-process list, PID floor, IP validation, full audit trail |
 | **See intruders** | SSH failures (salt-hashed sources), accepted logins, logged-in users, established connections with dispositions |
+| **Understand a suspicious binary** | Optional **Ghidra** triage: headless reverse-engineering of the executable behind a finding — functions, imports, strings, sections, decompiled risky callers — cached by SHA-256 and recorded as a `binary_triage` finding |
 | **Ignore normal UDP churn** | `udp_baseline.csv` + `ignore` dispositions — mDNS/DHCP/SSDP noise never alerts; drift between cycles is tracked |
 | **Daily cron report** | A Telegram-safe plain-text summary (no raw IPs, ever) with an HMAC integrity stamp, wired to a Hermes cron job |
 
@@ -52,6 +53,8 @@ cd tori-hanzo
 ./.venv/bin/python tori-hanzo.py portal      # admin UI on http://127.0.0.1:9193/
 ./.venv/bin/python tori-hanzo.py token       # print the portal login token
 ./.venv/bin/python tori-hanzo.py serve       # daemon + portal together
+./.venv/bin/python tori-hanzo.py triage --pid 1234   # Ghidra: binary behind a PID
+./.venv/bin/python tori-hanzo.py triage /abs/path   # Ghidra: any binary
 ```
 
 The daily Telegram report is driven by the Hermes cron job script
@@ -123,10 +126,12 @@ src/
   responder.py         kill / block with safety rails + audit trail
   reporter.py          daily summary (hashed IPs) + HMAC stamp + archive
   portal.py            Flask admin UI, token auth + CSRF, no external assets
+  ghidra.py            optional headless Ghidra binary triage (reverse engineering)
   agent.py             the boring, trustworthy daemon loop
+ghidra_scripts/        ToriHanzoExport.java — Ghidra headless post-script
 data/                  the CSV knowledge base (committed)
 state/                 runtime only (gitignored)
-tests/                 73 tests, fully offline — no root, no network
+tests/                 84 tests, fully offline — no root, no network
 ```
 
 Design vows: collectors never modify the system; the detector is a pure
@@ -134,10 +139,58 @@ function; the agent loop owns every side effect; every write is atomic
 (tempfile → fsync → rename); a hung `journalctl` can't stall the agent
 (25 s command timeouts); malformed CSV rows are skipped, never fatal.
 
+## Ghidra reverse-engineering plugin (optional)
+
+When a finding points at a running process, `ps` cannot tell you what the
+binary actually does. The optional Ghidra integration answers that with static
+reverse engineering: it resolves `/proc/<pid>/exe`, runs Ghidra's
+`analyzeHeadless` with the bundled exporter, and records the result.
+
+Ghidra is **not bundled** (Apache-2.0, NSA) and requires a JDK 17+:
+
+```bash
+sudo apt install openjdk-17-jdk-headless
+# unpack an official Ghidra release, then point config at it:
+#   config.local.json: { "ghidra_home": "/opt/ghidra_11.4_PUBLIC" }
+# (or export GHIDRA_INSTALL_DIR=/opt/ghidra_11.4_PUBLIC)
+./.venv/bin/python tori-hanzo.py triage --pid 1234
+./.venv/bin/python tori-hanzo.py triage /abs/path/to/binary --force
+```
+
+What the triage records (cached under `state/ghidra/<sha256>.json`, shown on
+the portal's **Triage** page and available at `/api/triage`):
+
+- program format, language, compiler, image base, memory sections;
+- every recovered function (name, entry, size, signature);
+- imported symbols (grouped into `execution`, `network`, `dynamic_loading`,
+  `process_injection`, `crypto`, `persistence`, `identity`, `anti_analysis`);
+- defined strings, flagged for persistence/dropper patterns;
+- Shannon entropy of the file (packing/encryption indicator);
+- **decompiled pseudo-C of the functions that call risky imports** — the
+  part you read to understand and mitigate the behaviour.
+
+The result becomes a `binary_triage` finding (severity `low`/`medium`/`high`
+from a risk score over import categories, entropy, writable+executable
+sections and persistence strings). Nothing is uploaded; the daily report sees
+only the hash prefix, never file contents.
+
+Safety rails:
+
+- off by default for automation — `ghidra_auto_triage: false`. When enabled,
+  the agent triages **at most one** binary per cycle, because Ghidra analysis
+  costs minutes and RAM on an 8 GB machine.
+- file-size cap (`ghidra_max_size_mb`, default 64), analysis timeout (240 s)
+  and process timeout (600 s); a lock file prevents two JVMs at once.
+- every failure is a `ghidra_*` event, never a crash.
+
+This is the right tool when the offending code is **compiled** — ELF/PE
+binaries, firmware, kernel modules, stripped droppers. For a suspicious
+Python or shell script, read the script directly; Ghidra adds nothing there.
+
 ## Testing
 
 ```bash
-./.venv/bin/python -m pytest tests/ -q        # 73 passed
+./.venv/bin/python -m pytest tests/ -q        # 84 passed
 ```
 
 The suite fakes the command runner, so detection logic is tested end-to-end

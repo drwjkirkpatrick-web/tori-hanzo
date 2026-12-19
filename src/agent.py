@@ -22,6 +22,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 import detector
+import ghidra
 import monitor
 from definitions import DefinitionStore
 from reporter import generate_daily_report, write_report
@@ -122,6 +123,7 @@ class Agent:
 
         new_findings = [f for f in findings
                         if detector.finding_key(f) not in open_keys]
+        new_findings += self._auto_triage(new_findings)
         if new_findings:
             state.save_findings(new_findings + existing,
                                 cap=cfg.max_findings)
@@ -173,6 +175,39 @@ class Agent:
         return {"observation": obs, "findings": new_findings,
                 "udp_ignored": udp_ignored, "auto_actions": auto_actions,
                 "integrity": integrity}
+
+    # ------------------------------------------------------------------
+    # optional Ghidra triage (opt-in, one binary per cycle)
+    # ------------------------------------------------------------------
+    def _auto_triage(self, findings: list[dict]) -> list[dict]:
+        """Reverse-engineer the binary behind a rogue-process finding.
+
+        Ghidra analysis costs minutes and RAM on an 8 GB box, so this is
+        opt-in (`ghidra_auto_triage`) and capped at ONE binary per cycle —
+        a daemon tick can never wedge on a pile of findings.  Failures are
+        events, never crashes.
+        """
+        if not (getattr(self.cfg, "ghidra_enabled", False)
+                and getattr(self.cfg, "ghidra_auto_triage", False)):
+            return []
+        for f in findings:
+            if f.get("type") not in ("rogue_process", "suspicious_process"):
+                continue
+            pid = (f.get("details") or {}).get("pid")
+            if not isinstance(pid, int):
+                continue
+            result = ghidra.analyze_pid(pid, self.cfg, self.state,
+                                        run=self.run)
+            if result.get("ok"):
+                self.state.append_event("auto_triage", {
+                    "pid": pid, "sha256": result.get("sha256"),
+                    "verdict": result.get("risk", {}).get("verdict")})
+                return [ghidra.make_finding(result, source_finding=f["id"])]
+            self.state.append_event("auto_triage_failed", {
+                "pid": pid, "error": result.get("error"),
+                "detail": result.get("detail")})
+            return []
+        return []
 
     # ------------------------------------------------------------------
     # daily report

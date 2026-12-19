@@ -73,6 +73,39 @@ def cmd_defs(agent: Agent) -> int:
     return 0
 
 
+def cmd_triage(agent: Agent, args) -> int:
+    """Reverse-engineer a binary (or the exe behind a PID) with Ghidra."""
+    import ghidra
+    if getattr(args, "pid", None):
+        result = ghidra.analyze_pid(args.pid, agent.cfg, agent.state,
+                                    run=agent.run, force=args.force)
+    elif getattr(args, "target", None):
+        result = ghidra.analyze(args.target, agent.cfg, agent.state,
+                                run=agent.run, force=args.force)
+    else:
+        print("usage: tori-hanzo.py triage <path>  |  --pid <pid>  [--force]")
+        return 2
+    if not result.get("ok"):
+        print(f"triage failed: {result.get('error')} — {result.get('detail', '')}")
+        return 1
+    risk = result.get("risk", {})
+    sha = result.get("sha256", "")
+    print(f"{result.get('name')}  sha256:{sha[:12]}"
+          f"{'  (cached)' if result.get('cached') else ''}")
+    print(f"  verdict: {risk.get('verdict')}  (score {risk.get('score')}, "
+          f"entropy {risk.get('entropy')})")
+    print(f"  functions={risk.get('functions')}  imports={risk.get('imports')}  "
+          f"strings={risk.get('strings')}  "
+          f"decompiled={len(risk.get('decompiled') or [])}")
+    for cat, hits in (risk.get("categories") or {}).items():
+        print(f"  {cat}: {', '.join(hits)}")
+    if risk.get("persistence_strings"):
+        print("  persistence strings: " +
+              "; ".join(risk["persistence_strings"][:5]))
+    print(f"  cache: {agent.state.dir / 'ghidra' / (sha + '.json')}")
+    return 0
+
+
 def cmd_token(agent: Agent, reveal: bool = False) -> int:
     tok = agent.state.get_portal_token()
     print(tok if reveal else tok[:4] + "…" + tok[-4:])
@@ -85,9 +118,15 @@ def main() -> int:
         description="Local security agent for a Hermes host")
     parser.add_argument("--reveal", action="store_true",
                         help="print the full portal token (default: masked)")
+    parser.add_argument("--pid", type=int, default=None,
+                        help="triage: executable behind this PID")
+    parser.add_argument("--force", action="store_true",
+                        help="triage: ignore the SHA-256 cache")
     parser.add_argument("command", choices=[
         "run-once", "daemon", "portal", "serve", "report",
-        "defs", "token", "version"])
+        "defs", "token", "triage", "version"])
+    parser.add_argument("target", nargs="?", default=None,
+                        help="triage: absolute path to a binary")
     args = parser.parse_args()
 
     if args.command == "version":
@@ -105,6 +144,7 @@ def main() -> int:
         "report": lambda: cmd_report(agent),
         "defs": lambda: cmd_defs(agent),
         "token": lambda: cmd_token(agent, reveal=getattr(args, "reveal", False)),
+        "triage": lambda: cmd_triage(agent, args),
     }[args.command]()
 
 

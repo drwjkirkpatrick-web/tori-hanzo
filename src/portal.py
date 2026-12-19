@@ -24,6 +24,8 @@ from datetime import datetime, timedelta, timezone
 from flask import (Flask, abort, g, jsonify, redirect, render_template_string,
                    request, session, url_for)
 
+import ghidra
+import monitor
 from definitions import CSV_HEADERS
 from state import read_json
 
@@ -95,6 +97,7 @@ BASE = """<!doctype html>
     <a href="{{ url_for('dashboard') }}">Dashboard</a>
     <a href="{{ url_for('definitions_page') }}">Definitions</a>
     <a href="{{ url_for('report_page') }}">Report</a>
+    <a href="{{ url_for('triage_page') }}">Triage</a>
     <a href="{{ url_for('logout') }}">Logout</a>
   </nav></header>
 <main>
@@ -543,6 +546,155 @@ def create_app(cfg, state, defs, responder, agent=None) -> Flask:
         agent.daily_report()
         return redirect(url_for("report_page", flash="Report generated"))
 
+    # ---------------- Ghidra binary triage ----------------
+    @app.route("/triage")
+    @require_auth
+    def triage_page():
+        st = ghidra.status(cfg)
+        state_cls = "pill on" if st["ok"] else "pill off"
+        status_html = f"""
+        <h2>Ghidra binary triage</h2>
+        <p><span class="{state_cls}">{'READY' if st['ok'] else 'NOT READY'}</span>
+           <span class="muted">headless: {_esc(st['headless'] or '—')} ·
+           java: {_esc(st['java'] or '—')} ·
+           auto-triage: {'on' if st['auto_triage'] else 'off'}</span></p>
+        {f'<p class="sev-medium">{_esc(st["hint"])}</p>' if st['hint'] else ''}
+        <form method="post" action="{url_for('triage_run')}">{_csrf_field()}
+          <div style="display:flex;gap:8px;max-width:760px;flex-wrap:wrap">
+            <input type="text" name="path" placeholder="absolute path to a binary"
+                   style="flex:1">
+            <input type="number" name="pid" placeholder="pid" style="width:110px">
+            <label class="muted"><input type="checkbox" name="force" value="1"> force</label>
+            <button type="submit">Analyze with Ghidra</button>
+          </div>
+          <p class="muted">Runs headless Ghidra, decompiles the binary, and records a
+             <code>binary_triage</code> finding. Analysis stays on this machine.</p>
+        </form>"""
+
+        results = ghidra.cached_results(state)
+        rows = "".join(
+            f"<tr><td><a href='{url_for('triage_detail', sha=r.get('sha256',''))}'>"
+            f"{_esc((r.get('sha256') or '')[:12])}</a></td>"
+            f"<td>{_esc(r.get('name') or '')}</td>"
+            f"<td class='sev-{_esc(r.get('risk',{}).get('verdict','low'))}'>"
+            f"{_esc(r.get('risk',{}).get('verdict','?'))}</td>"
+            f"<td>{r.get('risk',{}).get('score','')}</td>"
+            f"<td>{_esc(', '.join((r.get('risk',{}) or {}).get('categories', {})) or '—')}</td>"
+            f"<td class=muted>{_esc((r.get('ts') or '')[:19])}</td></tr>"
+            for r in results)
+        list_html = f"""
+        <h2>Cached analyses</h2>
+        <table><tr><th>sha256</th><th>binary</th><th>verdict</th><th>score</th>
+        <th>risky categories</th><th>analyzed</th></tr>
+        {rows or '<tr><td colspan=6 class=muted>none yet</td></tr>'}</table>"""
+        return _page("Triage", status_html + list_html,
+                     flash=request.args.get("flash", ""))
+
+    @app.route("/triage/run", methods=["POST"])
+    @require_auth
+    def triage_run():
+        runner = agent.run if agent is not None else monitor.run_command
+        force = request.form.get("force") == "1"
+        pid_raw = (request.form.get("pid") or "").strip()
+        path = (request.form.get("path") or "").strip()
+        try:
+            pid = int(pid_raw) if pid_raw else None
+        except ValueError:
+            pid = None
+        if pid is not None:
+            result = ghidra.analyze_pid(pid, cfg, state, run=runner, force=force)
+        elif path:
+            result = ghidra.analyze(path, cfg, state, run=runner, force=force)
+        else:
+            return redirect(url_for("triage_page",
+                                     flash="Give a binary path or a pid"))
+        if not result.get("ok"):
+            state.append_event("portal_triage_failed", {
+                "pid": pid, "path": path, "error": result.get("error")})
+            return redirect(url_for(
+                "triage_page",
+                flash=f"triage failed: {result.get('error')} — "
+                      f"{result.get('detail', '')}"))
+        finding = ghidra.make_finding(result)
+        findings = state.load_findings()
+        findings.insert(0, finding)
+        state.save_findings(findings, cap=cfg.max_findings)
+        state.append_event("portal_triage", {
+            "sha256": result.get("sha256"),
+            "verdict": result.get("risk", {}).get("verdict")})
+        return redirect(url_for(
+            "triage_detail", sha=result["sha256"],
+            flash=f"triage complete: {result.get('name')} — "
+                  f"{result.get('risk', {}).get('verdict')} risk"))
+
+    @app.route("/triage/<sha>")
+    @require_auth
+    def triage_detail(sha):
+        import re as _re
+        if not _re.fullmatch(r"[0-9a-f]{64}", sha):
+            abort(404)
+        rec = read_json(state.dir / "ghidra" / f"{sha}.json", None)
+        if not isinstance(rec, dict) or not rec.get("ok"):
+            abort(404)
+        risk = rec.get("risk", {})
+        ana = rec.get("analysis", {})
+        info = f"""
+        <h2>{_esc(rec.get('name') or sha)}</h2>
+        <p class="muted">sha256 {_esc(sha)} · size {_esc(rec.get('size'))} bytes ·
+           {_esc(ana.get('format') or '?')} / {_esc(ana.get('language') or '?')} ·
+           image base {_esc(ana.get('image_base') or '?')} ·
+           analyzed {_esc((rec.get('ts') or '')[:19])}</p>
+        <p>verdict <span class='sev-{_esc(risk.get('verdict','low'))}'>
+           {_esc(risk.get('verdict','?'))}</span>
+           · score {_esc(risk.get('score'))}
+           · entropy {_esc(risk.get('entropy'))}
+           · functions {_esc(risk.get('functions'))}
+           · imports {_esc(risk.get('imports'))}
+           · strings {_esc(risk.get('strings'))}</p>
+        <p><b>matched imports:</b>
+           {_esc(', '.join(risk.get('matched_imports') or []) or '—')}</p>
+        <p><b>persistence strings:</b>
+           {_esc('; '.join(risk.get('persistence_strings') or []) or '—')}</p>
+        <p><b>writable+executable sections:</b>
+           {_esc(', '.join(risk.get('wx_sections') or []) or 'none')}</p>"""
+
+        funcs = "".join(
+            f"<tr><td>{_esc(f.get('name'))}</td><td>{_esc(f.get('entry'))}</td>"
+            f"<td>{f.get('size')}</td><td>{'thunk' if f.get('thunk') else ''}</td>"
+            f"<td class=muted>{_esc((f.get('signature') or '')[:120])}</td></tr>"
+            for f in (ana.get("functions") or [])[:100])
+        funcs_html = f"""
+        <h3>Functions (first 100 of {_esc(risk.get('functions'))})</h3>
+        <table><tr><th>name</th><th>entry</th><th>size</th><th></th><th>signature</th></tr>
+        {funcs or '<tr><td colspan=5 class=muted>none</td></tr>'}</table>"""
+
+        imports = "".join(
+            f"<tr><td>{_esc(i)}</td></tr>"
+            for i in (ana.get("imports") or [])[:150])
+        imports_html = f"""
+        <h3>Imports (first 150 of {_esc(risk.get('imports'))})</h3>
+        <table><tr><th>symbol</th></tr>
+        {imports or '<tr><td class=muted>none</td></tr>'}</table>"""
+
+        strings = "".join(
+            f"<tr><td class=muted>{_esc(s.get('address'))}</td>"
+            f"<td>{_esc(s.get('value'))}</td></tr>"
+            for s in (ana.get("strings") or [])[:150])
+        strings_html = f"""
+        <h3>Strings (first 150 of {_esc(risk.get('strings'))})</h3>
+        <table><tr><th>address</th><th>value</th></tr>
+        {strings or '<tr><td colspan=2 class=muted>none</td></tr>'}</table>"""
+
+        decomp = "".join(
+            f"<h3>{_esc(d.get('name'))} @ {_esc(d.get('entry'))}</h3>"
+            f"<pre>{_esc(d.get('code'))}</pre>"
+            for d in (ana.get("decompiled") or []))
+        decomp_html = f"<h2>Decompiled risky callers</h2>{decomp or '<p class=muted>no risky imports called</p>'}"
+
+        return _page("Triage detail", info + decomp_html + funcs_html
+                     + imports_html + strings_html,
+                     flash=request.args.get("flash", ""))
+
     # ---------------- JSON API ----------------
     @app.route("/api/status")
     @require_auth
@@ -568,6 +720,22 @@ def create_app(cfg, state, defs, responder, agent=None) -> Flask:
     @require_auth
     def api_report():
         return jsonify(read_json(state.dir / "reports" / "latest.json", {}))
+
+    @app.route("/api/triage")
+    @require_auth
+    def api_triage():
+        return jsonify(ghidra.cached_results(state, limit=100))
+
+    @app.route("/api/triage/<sha>")
+    @require_auth
+    def api_triage_detail(sha):
+        import re as _re
+        if not _re.fullmatch(r"[0-9a-f]{64}", sha):
+            abort(404)
+        rec = read_json(state.dir / "ghidra" / f"{sha}.json", None)
+        if not isinstance(rec, dict) or not rec.get("ok"):
+            abort(404)
+        return jsonify(rec)
 
     @app.route("/self-test", methods=["POST"])
     @require_auth

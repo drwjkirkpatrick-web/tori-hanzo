@@ -11,3 +11,4 @@ file_integrity_missing,alert,true,Review manually
 kernel_alert,alert,true,Informational
 self_integrity_change,alert,true,Investigate before any restart of agent
 unknown_remote_connection,alert,true,Low-severity informational
+binary_triage,alert,true,Reverse-engineered binary evidence — review before acting

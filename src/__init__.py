@@ -13,7 +13,8 @@ detector     — rules engine: observations + definitions -> findings
 responder    — active countermeasures (kill process, block IP) with safety rails
 reporter     — daily Telegram-safe summary (hashed IPs only)
 portal       — Flask admin web UI (localhost-only, token auth)
+ghidra       — optional headless Ghidra binary triage (reverse engineering)
 agent        — the daemon loop tying everything together
 """
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
